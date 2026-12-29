@@ -1,0 +1,88 @@
+<!doctype html><html lang="hi-Latn"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BPO Desk</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f4f5f7;color:#1c1e21}main{max-width:560px;margin:auto;padding:12px 12px 80px}
+.card{background:#fff;border-radius:10px;padding:12px;margin:8px 0;box-shadow:0 1px 3px #0002}
+input,select,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #ccc;box-sizing:border-box}input,select{width:100%;margin:4px 0}
+button{background:#1a56db;color:#fff;border:0;margin:4px 4px 0 0}button.alt{background:#e5e7eb;color:#111}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid #ddd}nav button{flex:1;background:none;color:#1a56db;margin:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.big{font-size:26px;font-weight:600}
+</style><main id="m"></main><nav id="n"></nav>
+<script>
+let token = '', role = '';
+const m = document.getElementById('m'), n = document.getElementById('n');
+// el() textContent use karta hai, isliye data HTML ki tarah nahi chalta
+function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+const card = (...k) => el('div', { className: 'card' }, ...k);
+const btn = (t, fn, alt) => el('button', { textContent: t, className: alt ? 'alt' : '', onclick: () => fn().catch(e => alert(e.message)) });
+async function api(path, body, method) {
+  const r = await fetch('/api/' + path, { method: method || (body ? 'POST' : 'GET'), headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  const d = await r.json(); if (!r.ok) throw new Error(d.error); return d;
+}
+function form(title, fields, submit) {
+  const inputs = fields.map(([name, label, opts]) => opts
+    ? el('select', { name }, ...opts.map(o => el('option', { value: o, textContent: o })))
+    : el('input', { name, placeholder: label, type: name === 'password' ? 'password' : name === 'at' ? 'datetime-local' : 'text' }));
+  return card(el('b', { textContent: title }), ...inputs, btn('Save', () => submit(Object.fromEntries(inputs.map(i => [i.name, i.value])))));
+}
+function login() {
+  n.replaceChildren();
+  m.replaceChildren(el('h2', { textContent: 'BPO Desk' }), form('Login', [['username', 'Username'], ['password', 'Password']], async v => {
+    const d = await api('login', v); token = d.token; role = d.role; menu();
+  }));
+}
+function menu() {
+  const tabs = role === 'receptionist' ? [['Queue', interviews], ['Profile', profile]]
+    : [['Leads', () => leads('')], ['Interviews', interviews], ['Stats', stats], ['Profile', profile], ...(role === 'admin' ? [['Team', team]] : [])];
+  n.replaceChildren(...tabs.map(([t, f]) => btn(t, f)));
+  tabs[0][1]().catch(e => alert(e.message));
+}
+async function leads(queue) {
+  const list = await api('leads?queue=' + queue);
+  m.replaceChildren(btn('All', () => leads(''), queue), btn('Callback', () => leads('callback'), queue !== 'callback'), btn('Not connected', () => leads('not_connected'), queue !== 'not_connected'),
+    ...list.map(l => {
+      const c = card(el('b', { textContent: l.name }), el('div', { textContent: `${l.phone} · ${l.status} · ${l.attempts} attempts` }));
+      const set = s => async () => { await api('outcome', { lead_id: l.id, status: s }); await leads(queue); };
+      c.append(btn('Call', async () => {
+        const d = await api('call', { lead_id: l.id });
+        if (!d.mock) return alert('Aapka phone bajega');
+        await api('call/mock-result', { call_id: d.call_id, connected: confirm('Test mode: call connect hui? OK = haan') });
+        await leads(queue);
+      }), btn('Interested', set('interested'), true), btn('Callback', set('callback'), true), btn('Reject', set('rejected'), true), btn('DND', set('dnd'), true),
+      btn('Interview', async () => { m.replaceChildren(form('Interview: ' + l.name, [['mode', '', ['virtual', 'f2f']], ['at', 'Time'], ['link', 'Video link (virtual ke liye)']], async v => {
+        const d = await api('interviews', { ...v, lead_id: l.id });
+        m.replaceChildren(card(el('p', { textContent: 'Candidate ko ye link bhejein (f2f me iska QR banayein):' }), el('p', { textContent: location.origin + d.path })));
+      })); }, true));
+      return c;
+    }),
+    form('Naya lead', [['name', 'Naam'], ['phone', 'Phone']], async v => { await api('leads', v); await leads(''); }));
+}
+async function interviews() {
+  const list = await api('interviews');
+  m.replaceChildren(el('h3', { textContent: 'Interviews' }), btn('Refresh', interviews, true), ...list.map(i => {
+    const state = i.checked_in_at ? 'Waiting me' : i.joined_at ? 'Join kiya' : 'Abhi nahi aaye';
+    const c = card(el('b', { textContent: i.name }), el('div', { textContent: `${i.mode} · ${i.at.replace('T', ' ')} · ${state}` }));
+    if (['admin', 'manager', 'receptionist'].includes(role)) c.append(btn('Done', async () => { await api('interviews/done', { id: i.id }); await interviews(); }, true));
+    return c;
+  }));
+}
+async function stats() {
+  const d = await api('dashboard');
+  const tile = (t, v) => card(el('div', { textContent: t }), el('div', { className: 'big', textContent: v }));
+  m.replaceChildren(el('h3', { textContent: 'Aaj ' + d.date }), el('div', { className: 'grid' }, tile('Total dials', d.dials), tile('Connect rate', d.connect_rate + '%'),
+    tile('Talk time (min)', Math.round(d.talk_sec / 60)), tile('AHT (sec)', d.aht_sec)),
+    ...d.agents.map(a => card(el('b', { textContent: a.name }), el('div', { textContent: `${a.dials} dials · ${a.connected} connected` }))), btn('Refresh', stats, true));
+}
+async function profile() {
+  const p = await api('profile');
+  const f = form('Meri KYC profile (encrypted save hoti hai)', [['aadhaar', 'Aadhaar'], ['pan', 'PAN'], ['bank_account', 'Bank account'], ['ifsc', 'IFSC'], ['shift', 'Shift']], async v => { await api('profile', v, 'PUT'); alert('Saved'); });
+  f.querySelectorAll('input').forEach(i => i.value = p[i.name] || '');
+  m.replaceChildren(f, btn('Logout', async () => { token = ''; login(); }, true));
+}
+async function team() {
+  const users = await api('users');
+  m.replaceChildren(...users.map(u => card(el('div', { textContent: `#${u.id} ${u.name} · ${u.role} · team ${u.team_id ?? '-'}` }))),
+    form('Naya user', [['name', 'Naam'], ['username', 'Username'], ['password', 'Password (8+)'], ['role', '', ['recruiter', 'tl', 'manager', 'receptionist', 'admin']], ['team_id', 'Team number (TL aur uske agents same)'], ['phone', 'Agent phone']],
+      async v => { await api('users', v); await team(); }));
+}
+login();
+</script></html>
